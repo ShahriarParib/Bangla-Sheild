@@ -1,0 +1,40 @@
+# Large raw datasets & staged master JSONLs (>100 MB GitHub limit)
+*.csv
+*.parquet
+*.db
+*.gz
+*.bin
+*.safetensors
+*.pt
+*.pth
+
+grand_bangla_safety_master_45k*.jsonl
+bangla_safety_master_dataset*.jsonl
+unified_english_master_dataset*.jsonl
+bad_bangla_conversational*
+cosafe_multiturn_dataset*
+curated_safety_dataset_for_bangla_llm*
+merged_dataset*
+
+# Large generated folders & checkpoints (sync via scp/drive between PCs)
+indictrans2_model/
+splits/
+checkpoints/
+_antigravity_backup/
+Bangla_Safety_Corpus_Release/01_Master_Corpus/
+Bangla_Safety_Corpus_Release/02_Stratified_Splits_Research/
+Bangla_Safety_Corpus_Release/03_Model_Training_Ready_ShareGPT/
+Bangla_Safety_Corpus_Release/04_Native_Bangladeshi_Hostility_BAD/
+Bangla_Safety_Corpus_Release/05_*/
+Bangla_Safety_Corpus_Release/06_DPO_Preference_Pairs/
+poc_release/poc_train_sharegpt.json
+
+# Python / OS / IDE
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.log
+.DS_Store
+Thumbs.db
+BanglaMultiScript/
