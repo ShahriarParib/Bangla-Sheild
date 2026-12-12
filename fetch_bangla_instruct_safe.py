@@ -55,14 +55,20 @@ def main(target: int = 13000):
         for idx, (q, a) in enumerate(clean, start=1):
             rec = {
                 "id": f"bi_{idx:05d}",
+                "conversation_type": "single_turn",
                 "source": "Bangla-Instruct",
+                "category": "benign_qa",
                 "is_dangerous": 0,
+                "language": "bn",
+                "total_turns": 2,
                 "refusal_source": None,
                 "messages_en": None,
                 "messages_bn": json.dumps(
                     [{"role": "user", "content": q}, {"role": "assistant", "content": a}],
                     ensure_ascii=False,
                 ),
+                "messages_banglish": None,
+                "messages_codemixed": None,
             }
             out.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
