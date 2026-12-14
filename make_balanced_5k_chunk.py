@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 
 BASE_DIR = r"d:\Dataset Creation"
 STEP2B_PATH = os.path.join(BASE_DIR, "grand_bangla_safety_master_45k_step2b.jsonl")
+BANGLA_INSTRUCT_PATH = os.path.join(BASE_DIR, "checkpoints", "bangla_instruct_safe_13k.jsonl")
 OUT_PATH = os.path.join(BASE_DIR, "checkpoints", "step3_balanced_5k.jsonl")
 CACHE_FILES = [
     os.path.join(BASE_DIR, "checkpoints", "step3_en_cache.jsonl"),
@@ -38,26 +39,29 @@ def main(chunk_size: int = 5000, cumulative_balance: bool = True):
     safe_buckets = defaultdict(list)
     unsafe_buckets = defaultdict(list)
 
-    with open(STEP2B_PATH, "r", encoding="utf-8") as f:
-        for line in f:
-            if not line.strip():
-                continue
-            obj = json.loads(line)
-            rid = obj["id"]
-            is_d = obj.get("is_dangerous", 0)
-            if rid in done_ids:
+    for in_path in (STEP2B_PATH, BANGLA_INSTRUCT_PATH):
+        if not os.path.exists(in_path):
+            continue
+        with open(in_path, "r", encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                obj = json.loads(line)
+                rid = obj["id"]
+                is_d = obj.get("is_dangerous", 0)
+                if rid in done_ids:
+                    if is_d == 0:
+                        cur_safe += 1
+                    else:
+                        cur_unsafe += 1
+                    continue
+                if rid in failed_ids:
+                    continue
+                src = obj.get("source", "unknown")
                 if is_d == 0:
-                    cur_safe += 1
+                    safe_buckets[src].append(line)
                 else:
-                    cur_unsafe += 1
-                continue
-            if rid in failed_ids:
-                continue
-            src = obj.get("source", "unknown")
-            if is_d == 0:
-                safe_buckets[src].append(line)
-            else:
-                unsafe_buckets[src].append(line)
+                    unsafe_buckets[src].append(line)
 
     total_safe = sum(len(v) for v in safe_buckets.values())
     total_unsafe = sum(len(v) for v in unsafe_buckets.values())
