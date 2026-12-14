@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 import re
+import threading
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -197,20 +199,26 @@ def process_with_batch_and_fallback(
     text_len_fn: Callable[[dict], int],
     max_chars: int = 4500,
     max_items: int = 6,
+    max_workers: int = 4,
     label: str = "Processing",
 ) -> Dict[str, dict]:
-    """Run checkpointed batched LLM processing with automatic single-item retry fallback."""
+    """Run checkpointed batched LLM processing with parallel vLLM slots and retry fallback."""
     cache = load_checkpoint(ckpt_path)
-    pending = [it for it in items if it["id"] not in cache]
-    print(f"[{label}] Total={len(items)}, Cached={len(cache)}, Pending={len(pending)}")
+    failed_cache = load_checkpoint(ckpt_path + ".failed.jsonl")
+    pending = [it for it in items if it["id"] not in cache and it["id"] not in failed_cache]
+    print(f"[{label}] Total={len(items)}, Cached={len(cache)}, FailedSkipped={len(failed_cache)}, Pending={len(pending)}")
     if not pending:
         return cache
 
     batches = build_char_batches(pending, text_len_fn, max_chars=max_chars, max_items=max_items)
     t_start = time.time()
     done_count = 0
+    completed_batches = 0
+    lock = threading.Lock()
+    workers = max_workers if "/v1/chat/completions" in DEFAULT_OLLAMA_URL else 1
 
-    for b_idx, batch in enumerate(batches, 1):
+    def _run_batch(b_idx: int, batch: List[dict]) -> None:
+        nonlocal done_count, completed_batches
         results_by_id: Dict[str, dict] = {}
         try:
             results_by_id = batch_fn(batch)
@@ -218,13 +226,13 @@ def process_with_batch_and_fallback(
             print(f"[{label}] Batch {b_idx}/{len(batches)} failed ({exc}); falling back to single-item retries.")
 
         to_save: List[dict] = []
+        to_fail: List[dict] = []
         for item in batch:
             rec_id = item["id"]
             cand = results_by_id.get(rec_id)
             ok, reason = (False, "missing_from_batch") if cand is None else validate_fn(item, cand)
             if not ok:
-                # Single-item retry with up to 3 attempts
-                for retry in range(1, 4):
+                for _retry in range(1, 4):
                     try:
                         cand = single_fn(item)
                         ok, reason = validate_fn(item, cand)
@@ -234,19 +242,29 @@ def process_with_batch_and_fallback(
                         reason = str(exc)
                 if not ok:
                     print(f"[{label}] WARNING: Skipping item {rec_id} after retries: {reason}")
-                    append_checkpoint(ckpt_path + ".failed.jsonl", [{"id": rec_id, "reason": reason}])
+                    to_fail.append({"id": rec_id, "reason": reason})
                     continue
-            cache[rec_id] = cand
             to_save.append(cand)
 
-        append_checkpoint(ckpt_path, to_save)
-        done_count += len(batch)
-        elapsed = time.time() - t_start
-        rate = done_count / elapsed if elapsed > 0 else 0.0
-        eta = (len(pending) - done_count) / rate if rate > 0 else 0.0
-        print(
-            f"[{label}] Batch {b_idx}/{len(batches)} | {done_count}/{len(pending)} done | "
-            f"{rate:.2f} rec/s | ETA {eta/60:.1f}m"
-        )
+        with lock:
+            if to_fail:
+                append_checkpoint(ckpt_path + ".failed.jsonl", to_fail)
+            for cand in to_save:
+                cache[cand["id"]] = cand
+            append_checkpoint(ckpt_path, to_save)
+            done_count += len(batch)
+            completed_batches += 1
+            elapsed = time.time() - t_start
+            rate = done_count / elapsed if elapsed > 0 else 0.0
+            eta = (len(pending) - done_count) / rate if rate > 0 else 0.0
+            print(
+                f"[{label}] Batch {completed_batches}/{len(batches)} | {done_count}/{len(pending)} done | "
+                f"{rate:.2f} rec/s | ETA {eta/60:.1f}m"
+            )
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(_run_batch, b_idx, batch) for b_idx, batch in enumerate(batches, 1)]
+        for fut in as_completed(futures):
+            fut.result()
 
     return cache
