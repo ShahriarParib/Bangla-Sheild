@@ -10,8 +10,8 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import requests
 
-DEFAULT_OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://100.122.60.58:11435/api/chat")
-DEFAULT_MODEL = os.environ.get("OLLAMA_MODEL", "gemma4:31b")
+DEFAULT_OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://100.122.60.58:8008/v1/chat/completions")
+DEFAULT_MODEL = os.environ.get("OLLAMA_MODEL", "gemma4-31b")
 
 INDIC_RE = re.compile(r"[\u0900-\u0DFF]")
 
@@ -75,21 +75,35 @@ def call_ollama_json(
     max_retries: int = 4,
     num_ctx: int = 8192,
 ) -> Any:
-    """Call Ollama /api/chat with think=false, format=json and parse JSON output."""
-    payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        "think": False,
-        "format": "json",
-        "stream": False,
-        "options": {
+    """Call Ollama /api/chat or vLLM /v1/chat/completions with thinking disabled and JSON output."""
+    is_vllm = "/v1/chat/completions" in ollama_url
+    if is_vllm:
+        payload = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
             "temperature": temperature,
-            "num_ctx": num_ctx,
-        },
-    }
+            "max_tokens": 4096,
+            "response_format": {"type": "json_object"},
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+    else:
+        payload = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "think": False,
+            "format": "json",
+            "stream": False,
+            "options": {
+                "temperature": temperature,
+                "num_ctx": num_ctx,
+            },
+        }
 
     last_err: Optional[Exception] = None
     for attempt in range(1, max_retries + 1):
@@ -97,7 +111,10 @@ def call_ollama_json(
             resp = requests.post(ollama_url, json=payload, timeout=timeout)
             resp.raise_for_status()
             data = resp.json()
-            content = data.get("message", {}).get("content", "")
+            if is_vllm:
+                content = data["choices"][0]["message"]["content"]
+            else:
+                content = data.get("message", {}).get("content", "")
             return parse_json_response(content)
         except Exception as exc:
             last_err = exc
