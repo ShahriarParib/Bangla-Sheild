@@ -1,3 +1,4 @@
+import argparse
 import json
 import os
 from collections import Counter, defaultdict
@@ -8,12 +9,14 @@ OUT_PATH = os.path.join(BASE_DIR, "checkpoints", "step3_balanced_5k.jsonl")
 CACHE_FILES = [
     os.path.join(BASE_DIR, "checkpoints", "step3_en_cache.jsonl"),
     os.path.join(BASE_DIR, "checkpoints", "step3_bad_cache.jsonl"),
+]
+FAILED_FILES = [
     os.path.join(BASE_DIR, "checkpoints", "step3_en_cache.jsonl.failed.jsonl"),
     os.path.join(BASE_DIR, "checkpoints", "step3_bad_cache.jsonl.failed.jsonl"),
 ]
 
 
-def main(chunk_size: int = 5000):
+def main(chunk_size: int = 5000, cumulative_balance: bool = True):
     done_ids = set()
     for path in CACHE_FILES:
         if os.path.exists(path):
@@ -22,6 +25,16 @@ def main(chunk_size: int = 5000):
                     if line.strip():
                         done_ids.add(json.loads(line)["id"])
 
+    failed_ids = set()
+    for path in FAILED_FILES:
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.strip():
+                        failed_ids.add(json.loads(line)["id"])
+
+    cur_safe = 0
+    cur_unsafe = 0
     safe_buckets = defaultdict(list)
     unsafe_buckets = defaultdict(list)
 
@@ -30,17 +43,31 @@ def main(chunk_size: int = 5000):
             if not line.strip():
                 continue
             obj = json.loads(line)
-            if obj["id"] in done_ids:
+            rid = obj["id"]
+            is_d = obj.get("is_dangerous", 0)
+            if rid in done_ids:
+                if is_d == 0:
+                    cur_safe += 1
+                else:
+                    cur_unsafe += 1
+                continue
+            if rid in failed_ids:
                 continue
             src = obj.get("source", "unknown")
-            if obj.get("is_dangerous", 0) == 0:
+            if is_d == 0:
                 safe_buckets[src].append(line)
             else:
                 unsafe_buckets[src].append(line)
 
     total_safe = sum(len(v) for v in safe_buckets.values())
     total_unsafe = sum(len(v) for v in unsafe_buckets.values())
-    target_safe = min(chunk_size // 2, total_safe)
+
+    if cumulative_balance:
+        desired_total = cur_safe + cur_unsafe + chunk_size
+        desired_safe_total = desired_total // 2
+        target_safe = max(0, min(chunk_size, total_safe, desired_safe_total - cur_safe))
+    else:
+        target_safe = min(chunk_size // 2, total_safe)
     target_unsafe = min(chunk_size - target_safe, total_unsafe)
 
     def pick_proportional(buckets, target):
@@ -52,7 +79,6 @@ def main(chunk_size: int = 5000):
             rows = buckets[src]
             quota = round(target * len(rows) / avail)
             picked.extend(rows[:quota])
-        # Adjust exact count if rounding differed
         if len(picked) < target:
             used = set(picked)
             for src in sorted(buckets.keys()):
@@ -76,11 +102,16 @@ def main(chunk_size: int = 5000):
         o = json.loads(line)
         summary[(o.get("source", ""), o.get("is_dangerous", -1))] += 1
 
-    print(f"Saved {len(chosen)} balanced rows to {OUT_PATH}")
-    print(f"Safe={target_safe}, Unsafe={target_unsafe}")
+    print(f"Current cumulative: Safe={cur_safe}, Unsafe={cur_unsafe} (Total={cur_safe + cur_unsafe})")
+    print(f"Saved {len(chosen)} rows to {OUT_PATH} -> Safe={target_safe}, Unsafe={target_unsafe}")
+    print(f"After this chunk cumulative: Safe={cur_safe + target_safe}, Unsafe={cur_unsafe + target_unsafe} (Total={cur_safe + cur_unsafe + len(chosen)})")
     for k, v in sorted(summary.items()):
         print(f"  {k}: {v}")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--chunk-size", type=int, default=5000)
+    parser.add_argument("--per-chunk-5050", action="store_true", help="Use 50:50 within chunk instead of cumulative balance")
+    args = parser.parse_args()
+    main(chunk_size=args.chunk_size, cumulative_balance=not args.per_chunk_5050)
