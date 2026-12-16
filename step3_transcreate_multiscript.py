@@ -474,6 +474,8 @@ def main() -> None:
                     adapted_counts[rec["source"]] += 1
 
             for col in ("messages_en", "messages_bn", "messages_banglish", "messages_codemixed"):
+                if not rec.get(col):
+                    continue
                 for m in parse_messages(rec[col]):
                     if not str(m.get("content", "")).strip():
                         empty_turns += 1
